@@ -1,0 +1,233 @@
+services:
+  pg-primary:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${PG_USER:-lunchflow}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-lunchflow_secret}
+      POSTGRES_DB: ${PG_DATABASE:-lunchflow}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_keep_size=128MB
+    ports:
+      - "15432:5432"
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-primary.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./infra/postgres/01-hba.sh:/docker-entrypoint-initdb.d/02-hba.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-lunchflow} -d ${PG_DATABASE:-lunchflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  pg-replica:
+    image: postgres:16-alpine
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${PG_USER:-lunchflow}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-lunchflow_secret}
+      PG_REPLICATOR_PASSWORD: replicator_secret
+    ports:
+      - "15433:5432"
+    volumes:
+      - pg_replica_data:/var/lib/postgresql/data
+      - ./infra/postgres/replica-entrypoint.sh:/scripts/replica-entrypoint.sh:ro
+    entrypoint: ["sh", "-c", "tr -d '\\r' < /scripts/replica-entrypoint.sh > /tmp/rep.sh && chmod +x /tmp/rep.sh && /tmp/rep.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-lunchflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "16379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.1
+    user: "0:0"
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:19094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "19094:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    restart: unless-stopped
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic orders.events --partitions 6 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic payments.events --partitions 6 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic kitchen.events --partitions 6 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic orders.dlq --partitions 2 --replication-factor 1
+    restart: "no"
+
+  order-service:
+    build: .
+    environment:
+      SERVICE_NAME: order-service
+      PG_PRIMARY_DSN: postgresql://lunchflow:lunchflow_secret@pg-primary:5432/lunchflow
+      PG_REPLICA_DSN: postgresql://lunchflow:lunchflow_secret@pg-replica:5432/lunchflow
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PAYMENT_SERVICE_URL: http://payment-service:8002
+    command: ["uvicorn", "services.order.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "18001:8001"
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      pg-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  payment-service:
+    build: .
+    environment:
+      SERVICE_NAME: payment-service
+      PG_PRIMARY_DSN: postgresql://lunchflow:lunchflow_secret@pg-primary:5432/lunchflow
+      PG_REPLICA_DSN: postgresql://lunchflow:lunchflow_secret@pg-replica:5432/lunchflow
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: ["uvicorn", "services.payment.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    ports:
+      - "18002:8002"
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  kitchen-service:
+    build: .
+    environment:
+      SERVICE_NAME: kitchen-service
+      PG_PRIMARY_DSN: postgresql://lunchflow:lunchflow_secret@pg-primary:5432/lunchflow
+      PG_REPLICA_DSN: postgresql://lunchflow:lunchflow_secret@pg-replica:5432/lunchflow
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PREPARATION_SECONDS: "1"
+    command: ["uvicorn", "services.kitchen.main:app", "--host", "0.0.0.0", "--port", "8003"]
+    ports:
+      - "18003:8003"
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  notification-service:
+    build: .
+    environment:
+      SERVICE_NAME: notification-service
+      PG_PRIMARY_DSN: postgresql://lunchflow:lunchflow_secret@pg-primary:5432/lunchflow
+      PG_REPLICA_DSN: postgresql://lunchflow:lunchflow_secret@pg-replica:5432/lunchflow
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: ["uvicorn", "services.notification.main:app", "--host", "0.0.0.0", "--port", "8004"]
+    ports:
+      - "18004:8004"
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    ports:
+      - "18080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: lunchflow-kraft
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pg_primary_data:
+  pg_replica_data:
+  redis_data:
+  kafka_data:

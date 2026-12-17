@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package lunchflow.events.v1;
+
+// Schema-driven binary serialization with schema_version for forward/backward compatibility.
+
+message OrderCreated {
+  string event_id = 1;
+  int32 schema_version = 2;
+  string order_id = 3;
+  string customer_name = 4;
+  string event_name = 5;
+  string meal = 6;
+  int32 quantity = 7;
+  double unit_price = 8;
+  double total = 9;
+  string payment_method = 10;
+  int64 lamport_clock = 11;
+  string occurred_at = 12;
+  string metadata_json = 13;
+}
+
+message PaymentEvent {
+  string event_id = 1;
+  int32 schema_version = 2;
+  string event_type = 3; // PaymentSucceeded, PaymentFailed, PaymentRefunded
+  string payment_id = 4;
+  string order_id = 5;
+  string customer_name = 6;
+  string event_name = 7;
+  string meal = 8;
+  int32 quantity = 9;
+  double amount = 10;
+  string payment_method = 11;
+  string payment_status = 12;
+  int64 fencing_token = 13;
+  int64 lamport_clock = 14;
+  string occurred_at = 15;
+}
+
+message KitchenEvent {
+  string event_id = 1;
+  int32 schema_version = 2;
+  string event_type = 3; // MealPrepared, KitchenRejected
+  string ticket_id = 4;
+  string order_id = 5;
+  string event_name = 6;
+  string meal = 7;
+  int32 quantity = 8;
+  string kitchen_status = 9;
+  string reason = 10;
+  int64 fencing_token = 11;
+  int64 lamport_clock = 12;
+  string occurred_at = 13;
+}
+
+message DeadLetterEnvelope {
+  string event_id = 1;
+  string source_topic = 2;
+  string consumer_group = 3;
+  string order_id = 4;
+  string event_type = 5;
+  string error_message = 6;
+  int32 retry_count = 7;
+  bytes raw_payload = 8;
+  string failed_at = 9;
+}

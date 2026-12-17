@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LunchFlow — Distributed Data-Intensive Control Panel</title>
+  <style>
+    :root { --bg:#0b1020; --panel:#121933; --alt:#182142; --border:#27335c; --text:#e6ecff; --muted:#93a3cc; --accent:#4f8cff; --green:#2dd4bf; --amber:#fbbf24; --red:#f87171; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1280px; margin:0 auto; padding:18px; }
+    header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--border); padding-bottom:14px; margin-bottom:16px; }
+    h1 { margin:0; font-size:21px; }
+    .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+    .tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+    .tab { background:var(--panel); color:var(--muted); border:1px solid var(--border); border-radius:9px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }
+    .tab.active { color:var(--accent); border-color:var(--accent); background:rgba(79,140,255,0.14); }
+    .grid2 { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; }
+    .grid4 { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; }
+    @media (max-width:900px) { .grid2, .grid4 { grid-template-columns:1fr; } }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px; }
+    .card h2 { margin:0 0 10px; font-size:15px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+    label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+    input, select { width:100%; padding:8px; border-radius:8px; border:1px solid var(--border); background:#0d1328; color:var(--text); font-size:13px; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .btn { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:8px 13px; font-weight:600; font-size:13px; cursor:pointer; }
+    .btn.sec { background:var(--alt); border:1px solid var(--border); }
+    .btn.red { background:#dc2626; }
+    .btn.grn { background:#0d9488; }
+    table { width:100%; border-collapse:collapse; font-size:12.5px; }
+    th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); }
+    .badge { padding:2px 8px; border-radius:6px; font-size:11px; font-weight:700; background:rgba(79,140,255,0.16); color:var(--accent); }
+    .badge.READY, .badge.CONFIRMED { background:rgba(45,212,191,0.16); color:var(--green); }
+    .badge.COMPENSATED, .badge.PAYMENT_FAILED { background:rgba(248,113,113,0.16); color:var(--red); }
+    .badge.WAITING_FOR_PAYMENT { background:rgba(251,191,36,0.16); color:var(--amber); }
+    .mono { font-family: ui-monospace, Consolas, monospace; font-size:12px; }
+    pre { background:#0a0f21; border:1px solid var(--border); border-radius:9px; padding:10px; overflow-x:auto; font-size:11.5px; max-height:260px; color:#cbd5ff; }
+    .toast { padding:10px 14px; border-radius:9px; border:1px solid var(--accent); background:var(--alt); margin-bottom:14px; font-size:13px; display:none; justify-content:space-between; align-items:center; }
+    .metric { background:var(--alt); border:1px solid var(--border); border-radius:9px; padding:10px; }
+    .metric b { display:block; font-size:19px; margin-top:4px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>LunchFlow — Distributed Data-Intensive Architecture</h1>
+      <div class="sub">FastAPI · PostgreSQL Primary/Replica &amp; HASH Partitions · Kafka KRaft (6 Partitions) · Protobuf · Redis Fencing · Outbox &amp; Saga</div>
+    </div>
+    <div class="row">
+      <span id="pill-health" class="badge">Connecting...</span>
+      <a href="/docs" target="_blank" class="btn sec" style="text-decoration:none;">Swagger UI (/docs)</a>
+    </div>
+  </header>
+
+  <div id="toast" class="toast"><span id="toast-msg"></span><button class="btn sec" onclick="hideToast()">OK</button></div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('orders', this)">1. Orders, Menu &amp; Saga</button>
+    <button class="tab" onclick="showTab('storage', this)">2. Replication, Partitions &amp; Protobuf</button>
+    <button class="tab" onclick="showTab('chaos', this)">3. Fencing, Circuit Breaker &amp; DLQ</button>
+    <button class="tab" onclick="showTab('load', this)">4. Load Test &amp; Architecture</button>
+  </div>
+
+  <section id="tab-orders">
+    <div class="grid2">
+      <div class="card">
+        <h2>Place Order (ACID + Idempotency + Transactional Outbox)</h2>
+        <div class="grid2" style="gap:10px;">
+          <div><label>Customer Name (Partition Key)</label><input id="f-cust" value="Aruzhan" /></div>
+          <div><label>Event Name</label><input id="f-event" value="DDIA Final Defense" /></div>
+          <div>
+            <label>Meal (TEST_KITCHEN_FAIL triggers Saga Refund)</label>
+            <select id="f-meal">
+              <option value="Plov Combo">Plov Combo (2500 KZT)</option>
+              <option value="Chicken Bento">Chicken Bento (2200 KZT)</option>
+              <option value="Vegan Bowl">Vegan Bowl (2100 KZT)</option>
+              <option value="Pasta Alfredo">Pasta Alfredo (2400 KZT)</option>
+              <option value="TEST_KITCHEN_FAIL">TEST_KITCHEN_FAIL (Saga Compensation)</option>
+            </select>
+          </div>
+          <div><label>Quantity</label><input id="f-qty" type="number" value="2" /></div>
+          <div>
+            <label>Payment Method</label>
+            <select id="f-pay">
+              <option value="KASPI">KASPI</option>
+              <option value="CARD">CARD</option>
+              <option value="CASH">CASH</option>
+              <option value="TEST_DECLINED">TEST_DECLINED (Payment Fails)</option>
+            </select>
+          </div>
+          <div>
+            <label>SQL Isolation Level</label>
+            <select id="f-iso">
+              <option value="REPEATABLE READ">REPEATABLE READ</option>
+              <option value="READ COMMITTED">READ COMMITTED</option>
+              <option value="SERIALIZABLE">SERIALIZABLE</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <label>Idempotency-Key</label>
+          <div class="row">
+            <input id="f-idem" style="flex:1;" />
+            <button class="btn sec" onclick="newIdem()">New Key</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <button class="btn" onclick="submitOrder(true)">Send New Order</button>
+          <button class="btn sec" onclick="submitOrder(false)">Replay Same Idempotency-Key</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Menu Inventory (JSONB + GIN Filter)</span>
+          <select id="halal-filter" onchange="refreshAll()" style="width:150px;">
+            <option value="">All Meals</option>
+            <option value="true">JSONB halal=true</option>
+            <option value="false">JSONB halal=false</option>
+          </select>
+        </h2>
+        <table>
+          <thead><tr><th>Meal</th><th>Price</th><th>Stock</th><th>Version</th><th>JSONB Metadata</th></tr></thead>
+          <tbody id="menu-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Recent Orders (CQRS Read Source: <span id="served-by" class="badge">replica</span>)</span>
+        <label style="margin:0; display:flex; align-items:center; gap:6px;">
+          <input id="ryow" type="checkbox" style="width:auto;" onchange="refreshAll()" /> Read-Your-Own-Writes (LSN Check)
+        </label>
+      </h2>
+      <table>
+        <thead><tr><th>Order ID</th><th>Customer</th><th>Meal x Qty</th><th>Total</th><th>Status (Saga)</th><th>Shard</th><th>Lamport</th><th>Fencing</th></tr></thead>
+        <tbody id="orders-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-storage" style="display:none;">
+    <div class="grid2">
+      <div class="card">
+        <h2>PostgreSQL Streaming Replication <button class="btn sec" onclick="loadStorage()">Refresh</button></h2>
+        <pre id="rep-box"></pre>
+        <h2>Consistent Hashing Ring (64 vnodes) <input type="range" min="2" max="10" value="4" style="width:110px;" onchange="loadRing(this.value)" /></h2>
+        <pre id="ring-box"></pre>
+      </div>
+      <div class="card">
+        <h2>JSON vs Protocol Buffers Benchmark</h2>
+        <div class="grid4" style="grid-template-columns:repeat(3,1fr); margin-bottom:10px;">
+          <div class="metric"><span>JSON Bytes</span><b id="b-json">-</b></div>
+          <div class="metric"><span>Protobuf Bytes</span><b id="b-proto" style="color:var(--green)">-</b></div>
+          <div class="metric"><span>Savings</span><b id="b-save">-</b></div>
+        </div>
+        <pre id="enc-box"></pre>
+        <h2>Partitions &amp; EXPLAIN (ANALYZE, BUFFERS)</h2>
+        <pre id="storage-box"></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-chaos" style="display:none;">
+    <div class="grid2">
+      <div class="card">
+        <h2>Fencing Token Guard (Stale vs Fresh Worker)</h2>
+        <p class="sub">Proves PostgreSQL rejects writes from an expired-lease worker (<code>WHERE fencing_token &lt; $token</code>).</p>
+        <button class="btn" onclick="runFencing()">Simulate Stale vs Fresh Write</button>
+        <pre id="fence-box" style="margin-top:10px;"></pre>
+      </div>
+      <div class="card">
+        <h2>Circuit Breaker &amp; DLQ Fault Injection</h2>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="btn red" onclick="setPaymentOutage(true)">Trip Payment Outage</button>
+          <button class="btn grn" onclick="setPaymentOutage(false)">Restore Payment</button>
+          <button class="btn sec" onclick="testBreaker()">Ping Payment via Circuit Breaker</button>
+        </div>
+        <button class="btn sec" onclick="triggerDlq()">Inject 1 Poison Order → Route to DLQ</button>
+        <pre id="cb-box" style="margin-top:10px;"></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Dead Letter Queue (DLQ) — Failed Events &amp; 1-Click Replay</h2>
+      <table>
+        <thead><tr><th>Order ID</th><th>Topic</th><th>Event</th><th>Retries</th><th>Error</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody id="dlq-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-load" style="display:none;">
+    <div class="grid2">
+      <div class="card">
+        <h2>Concurrent Load Generator</h2>
+        <div class="grid2" style="gap:10px; margin-bottom:10px;">
+          <div><label>Total Orders (5–200)</label><input id="l-total" type="number" value="50" /></div>
+          <div><label>Concurrency (1–25)</label><input id="l-conc" type="number" value="10" /></div>
+        </div>
+        <button class="btn" onclick="runLoad()">Run Load Test</button>
+        <div class="grid4" style="margin-top:12px;">
+          <div class="metric"><span>Throughput</span><b id="l-rps" style="color:var(--green)">-</b></div>
+          <div class="metric"><span>p50</span><b id="l-p50">-</b></div>
+          <div class="metric"><span>p95</span><b id="l-p95">-</b></div>
+          <div class="metric"><span>p99</span><b id="l-p99">-</b></div>
+        </div>
+        <pre id="load-raw" style="margin-top:10px;"></pre>
+      </div>
+      <div class="card">
+        <h2>LunchFlow Upgraded Architecture</h2>
+        <pre style="max-height:360px;">
+[Browser / Swagger / Load CLI]
+       │ JSON/HTTP
+       ▼
+[Order Service :8001] ──CQRS Reads──► [PG Read Replica :15433]
+  │ • Idempotency-Key + Version Lock        ▲ WAL Streaming
+  │ • Transactional Outbox (Protobuf)       │
+  └───► [PG Primary :15432] (HASH orders_p0..p3 + GIN)
+               │ FOR UPDATE SKIP LOCKED
+               ▼
+       [Apache Kafka KRaft] (6 partitions, key=order_id)
+         │                 │                   │
+         ▼                 ▼                   ▼
+[Payment :8002]     [Kitchen :8003]    [Notification :8004]
+ • Fencing Token     • Prep / Reject    • Idempotent Store
+ • Circuit Breaker   • KitchenRejected  • Lamport Ordering
+ • Saga Refund ───────────┘
+ • Poison Pill ──► [orders.dlq + dead_letter_events]</pre>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+function showToast(msg) {
+  document.getElementById('toast-msg').textContent = msg;
+  document.getElementById('toast').style.display = 'flex';
+}
+function hideToast() { document.getElementById('toast').style.display = 'none'; }
+function newIdem() { document.getElementById('f-idem').value = 'idem-' + Date.now(); }
+newIdem();
+
+function showTab(name, btn) {
+  ['orders','storage','chaos','load'].forEach(t => document.getElementById('tab-' + t).style.display = t === name ? 'block' : 'none');
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  if (name === 'storage') { loadStorage(); loadRing(4); }
+  if (name === 'chaos') { loadDlq(); }
+}
+
+async function refreshAll() {
+  try {
+    const ryow = document.getElementById('ryow').checked;
+    const halal = document.getElementById('halal-filter').value;
+    const menuUrl = '/menu?read_your_own_writes=' + ryow + (halal ? '&halal=' + halal : '');
+    const [h, m, o] = await Promise.all([
+      fetch('/health').then(r => r.json()),
+      fetch(menuUrl).then(r => r.json()),
+      fetch('/orders?limit=25&read_your_own_writes=' + ryow).then(r => r.json()),
+    ]);
+    document.getElementById('pill-health').textContent = `OK · Outbox=${h.outbox_published} · L=${h.lamport_clock} · CB=${h.payment_breaker.state}`;
+    document.getElementById('served-by').textContent = (o.served_by || 'replica').toUpperCase();
+    document.getElementById('menu-body').innerHTML = (m.items || []).map(x => `
+      <tr>
+        <td><b>${x.meal_name}</b></td>
+        <td>${x.unit_price}</td>
+        <td>${x.stock_qty}</td>
+        <td class="mono">v${x.version}</td>
+        <td class="mono">${JSON.stringify(x.metadata)}</td>
+      </tr>`).join('');
+    document.getElementById('orders-body').innerHTML = (o.orders || []).map(x => `
+      <tr>
+        <td class="mono">${String(x.order_id).slice(0,8)}...</td>
+        <td>${x.customer_name}</td>
+        <td>${x.meal} x${x.quantity}</td>
+        <td>${x.total}</td>
+        <td><span class="badge ${x.status}">${x.status}</span></td>
+        <td class="mono">shard-${x.shard_id}</td>
+        <td class="mono">L=${x.lamport_clock}</td>
+        <td class="mono">#${x.fencing_token}</td>
+      </tr>`).join('');
+  } catch (e) { console.error(e); }
+}
+
+async function submitOrder(freshKey) {
+  if (freshKey) newIdem();
+  const key = document.getElementById('f-idem').value;
+  const meal = document.getElementById('f-meal').value;
+  const body = {
+    customer_name: document.getElementById('f-cust').value,
+    event_name: document.getElementById('f-event').value,
+    meal,
+    quantity: Number(document.getElementById('f-qty').value),
+    unit_price: meal === 'Plov Combo' ? 2500 : meal === 'Chicken Bento' ? 2200 : 2100,
+    payment_method: document.getElementById('f-pay').value,
+    isolation_mode: document.getElementById('f-iso').value,
+  };
+  const r = await fetch('/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json();
+  if (r.ok) {
+    showToast(d.idempotent_replay
+      ? `Idempotent Replay (key=${key}): returned cached order ${d.order_id} without double-charging!`
+      : `Order ${d.order_id} created (${d.isolation_mode}), Protobuf=${d.protobuf_bytes}B, LSN=${d.primary_lsn}`);
+    refreshAll();
+  } else {
+    showToast('Error: ' + (d.detail || JSON.stringify(d)));
+  }
+}
+
+async function loadStorage() {
+  const [rep, st, enc] = await Promise.all([
+    fetch('/diagnostics/replication').then(r => r.json()),
+    fetch('/diagnostics/storage').then(r => r.json()),
+    fetch('/benchmarks/encoding').then(r => r.json()),
+  ]);
+  document.getElementById('rep-box').textContent = JSON.stringify(rep, null, 2);
+  document.getElementById('b-json').textContent = enc.json_bytes + ' B';
+  document.getElementById('b-proto').textContent = enc.protobuf_bytes + ' B';
+  document.getElementById('b-save').textContent = enc.savings_percent + '%';
+  document.getElementById('enc-box').textContent = JSON.stringify(enc, null, 2);
+  document.getElementById('storage-box').textContent = JSON.stringify(st, null, 2);
+}
+
+async function loadRing(n) {
+  const d = await fetch('/partitioning/ring?nodes=' + n).then(r => r.json());
+  document.getElementById('ring-box').textContent = JSON.stringify(d, null, 2);
+}
+
+async function runFencing() {
+  const d = await fetch('/diagnostics/fencing-demo', { method: 'POST' }).then(r => r.json());
+  document.getElementById('fence-box').textContent = JSON.stringify(d, null, 2);
+}
+
+async function setPaymentOutage(enabled) {
+  const d = await fetch('/chaos/payment', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ gateway_outage: enabled })
+  }).then(r => r.json());
+  document.getElementById('cb-box').textContent = JSON.stringify(d, null, 2);
+  showToast('Payment gateway_outage=' + enabled);
+}
+
+async function testBreaker() {
+  const d = await fetch('/chaos/circuit-breaker-test', { method: 'POST' }).then(r => r.json());
+  document.getElementById('cb-box').textContent = JSON.stringify(d, null, 2);
+}
+
+async function triggerDlq() {
+  await fetch('/chaos/payment', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ fail_next: 1 })
+  });
+  await submitOrder(true);
+  showToast('Armed 1 fault in payment-service and placed order — retries will route event to DLQ.');
+  setTimeout(loadDlq, 2500);
+}
+
+async function loadDlq() {
+  const d = await fetch('/dlq').then(r => r.json());
+  document.getElementById('dlq-body').innerHTML = (d.events || []).map(x => `
+    <tr>
+      <td class="mono">${x.order_id || x.event_id}</td>
+      <td class="mono">${x.source_topic}</td>
+      <td>${x.event_type}</td>
+      <td>${x.retry_count}</td>
+      <td style="color:var(--red)">${x.error_message}</td>
+      <td><span class="badge ${x.replayed ? 'READY' : 'WAITING_FOR_PAYMENT'}">${x.replayed ? 'REPLAYED' : 'PENDING'}</span></td>
+      <td>${x.replayed ? '-' : `<button class="btn" onclick="replayDlq('${x.id}')">Replay</button>`}</td>
+    </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">DLQ is empty.</td></tr>';
+}
+
+async function replayDlq(id) {
+  const d = await fetch(`/dlq/${id}/replay`, { method: 'POST' }).then(r => r.json());
+  showToast('Replayed DLQ event -> outbox ' + d.new_outbox_event_id);
+  loadDlq();
+  refreshAll();
+}
+
+async function runLoad() {
+  const total = document.getElementById('l-total').value;
+  const conc = document.getElementById('l-conc').value;
+  const d = await fetch(`/loadtest?total_requests=${total}&concurrency=${conc}`, { method: 'POST' }).then(r => r.json());
+  document.getElementById('l-rps').textContent = d.rps + ' req/s';
+  document.getElementById('l-p50').textContent = d.p50_ms + ' ms';
+  document.getElementById('l-p95').textContent = d.p95_ms + ' ms';
+  document.getElementById('l-p99').textContent = d.p99_ms + ' ms';
+  document.getElementById('load-raw').textContent = JSON.stringify(d, null, 2);
+  refreshAll();
+}
+
+refreshAll();
+setInterval(refreshAll, 2500);
+</script>
+</body>
+</html>

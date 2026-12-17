@@ -1,0 +1,30 @@
+digraph LunchFlowFinal {
+  rankdir=LR;
+  bgcolor="#0b1020";
+  node [shape=box, style="rounded,filled", fontname="Arial", fontsize=11, color="#27335c", fillcolor="#121933", fontcolor="#e6ecff"];
+  edge [color="#4f8cff", fontname="Arial", fontsize=10, fontcolor="#93a3cc"];
+
+  Client [label="Control Panel / Swagger\nhttp://localhost:18001"];
+  Order [label="Order Service (:8001)\nFastAPI + Outbox Relay\nIdempotency + ACID"];
+  PGPrimary [label="PostgreSQL Primary (:15432)\nHASH orders_p0..p3 + GIN\noutbox_events (Protobuf)", shape=cylinder];
+  PGReplica [label="PostgreSQL Replica (:15433)\nWAL Streaming\nCQRS Reads (LSN Check)", shape=cylinder];
+  Redis [label="Redis (:16379)\nRate Limit + Lease\nFencing Token Seq", shape=cylinder];
+  Kafka [label="Apache Kafka KRaft\n6 Partitions (orders, payments, kitchen)\n+ orders.dlq"];
+  Payment [label="Payment Service (:8002)\nFencing Token + Circuit Breaker\nSaga Refund + DLQ"];
+  Kitchen [label="Kitchen Service (:8003)\nMealPrepared / KitchenRejected"];
+  Notif [label="Notification Service (:8004)\nIdempotent + Lamport Clock"];
+
+  Client -> Order [label="HTTP / JSON"];
+  Order -> PGPrimary [label="ACID Writes"];
+  Order -> PGReplica [label="CQRS Reads"];
+  PGPrimary -> PGReplica [label="WAL Replication"];
+  Order -> Redis [label="Rate Limit"];
+  Order -> Kafka [label="Protobuf (SKIP LOCKED)"];
+  Kafka -> Payment [label="orders.events / kitchen.events"];
+  Payment -> Redis [label="Lease + Fencing"];
+  Payment -> PGPrimary [label="Payments + Outbox"];
+  Kafka -> Kitchen [label="payments.events"];
+  Kitchen -> PGPrimary [label="Tickets + Outbox"];
+  Kafka -> Notif [label="payments + kitchen"];
+  Notif -> PGPrimary [label="Notifications"];
+}
